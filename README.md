@@ -51,4 +51,18 @@ python agent.py --try-tools
 SDK does not provide Anthropic's Tool Runner; `ask()` runs the Responses API
 tool loop manually.
 
-## What I saw
+## Three harnesses, one assistant
+
+Line counts include decorators and docstrings, but exclude blank lines and
+comment-only lines. They cover only the requested harness code, not imports or
+command-line entry points.
+
+| Harness | File | Lines I wrote | Which harness jobs it handles |
+|---|---|---:|---|
+| Hand-built Responses API loop | `agent.py` | 53 (`run_tool()` and `ask()`) | All five are implemented explicitly: keep conversation, call model, run tools, turn errors into results, and decide when to stop. |
+| Anthropic Tool Runner | `runner.py` | 60 (three tools and `ask()`) | The Tool Runner handles conversation, model calls, tool execution and results, and stopping at the iteration limit. |
+| OpenAI Agents SDK | `agent_sdk.py` | 71 (three tools, Agent setup, and `ask()`) | The SDK Runner handles conversation, model calls, tool execution, and turn limits; tool functions format toolbox errors as results. |
+
+### What I'd use for a new assistant, and why
+
+### One thing that surprised me

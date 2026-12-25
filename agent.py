@@ -1,6 +1,7 @@
 import datetime
 import json
 import argparse
+import pathlib
 from openai import OpenAI
 from dotenv import load_dotenv
 import toolbox
@@ -10,6 +11,8 @@ load_dotenv()
 client = OpenAI()
 MODEL = "gpt-4o-mini"
 MAX_STEPS = 8
+# Harness job: keep the conversation
+HISTORY = pathlib.Path("conversations")
 
 SYSTEM = f"""You are a friendly personal assistant. Today is {datetime.date.today().isoformat()}.
 Help with weather, my trips, and reminders using the tools. Never guess the weather, a trip, or a date.
@@ -107,46 +110,107 @@ def run_tool(name, tool_input):
 
     return json.dumps(result, indent=2)
 
-
-def ask(question):
+# The harness: everything around the model. Its five jobs: keep the conversation, call the model, run the tools, turn errors into results, decide when to stop.
+def ask(question, messages=None):
     """Ask a question and respond to any tool calls from the model."""
-    input_items = [{"role": "user", "content": question}]
+    # Harness job: keep the conversation
+    if messages is None:
+        messages = []
+    messages.append({"role": "user", "content": question})
 
+    # Harness job: decide when to stop
     for _ in range(MAX_STEPS):
+        # Harness job: call the model
         response = client.responses.create(
             model=MODEL,
             max_output_tokens=8000,
             instructions=SYSTEM,
             tools=TOOLS,
-            input=input_items,
+            input=messages,
         )
-        input_items.extend(response.output)
+        if response.usage is None:
+            raise RuntimeError("The OpenAI response did not include token usage.")
+        print(f"  [context: {response.usage.input_tokens} tokens]")
 
+        # Harness job: keep the conversation
+        response_items = [
+            item.model_dump(exclude_none=True) for item in response.output
+        ]
+        messages.extend(response_items)
+
+        # Harness job: run the tools
         tool_outputs = []
         for item in response.output:
             if item.type == "function_call":
                 tool_input = json.loads(item.arguments)
                 print(f"-> {item.name}({json.dumps(tool_input)})")
+                # Harness job: turn errors into results
                 try:
                     result = run_tool(item.name, tool_input)
                 except (LookupError, ValueError, ConnectionError) as error:
                     result = f"Error: {error}"
                 print(f"<- {result}")
+                # Harness job: keep the conversation
                 tool_outputs.append({
                     "type": "function_call_output",
                     "call_id": item.call_id,
                     "output": result,
                 })
 
+        # Harness job: decide when to stop
         if not tool_outputs:
             return response.output_text
 
-        input_items.extend(tool_outputs)
+        # Harness job: keep the conversation
+        messages.extend(tool_outputs)
 
+    # Harness job: decide when to stop
     return (
         f"Sorry, I couldn't finish that within {MAX_STEPS} steps. "
         "Could you ask it a different way?"
     )
+
+
+# Harness job: keep the conversation
+def _history_path(user):
+    if not user or pathlib.Path(user).name != user or user in {".", ".."}:
+        raise ValueError("User must be a simple name without path separators.")
+    return HISTORY / f"{user}.json"
+
+
+# Harness job: keep the conversation
+def load_history(user):
+    path = _history_path(user)
+    if not path.exists():
+        return []
+
+    with path.open(encoding="utf-8") as history_file:
+        messages = json.load(history_file)
+    if not isinstance(messages, list):
+        raise ValueError(f"Conversation history for {user!r} must be a JSON list.")
+    return messages
+
+
+# Harness job: keep the conversation
+def save_history(user, messages):
+    path = _history_path(user)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8") as history_file:
+        json.dump(messages, history_file, indent=2)
+
+
+# Harness job: keep the conversation
+def chat(user):
+    messages = load_history(user)
+    print(f"Chatting as {user}, {len(messages)} messages so far. Type quit to stop.")
+
+    while True:
+        question = input("You: ")
+        if not question.strip() or question.strip().lower() == "quit":
+            break
+        answer = ask(question, messages)
+        save_history(user, messages)
+        print(f"Assistant: {answer}")
 
 
 def main():
@@ -161,6 +225,17 @@ def main():
         action="store_true",
         help="Run the five sample assistant conversations.",
     )
+    # Harness job: keep the conversation
+    parser.add_argument(
+        "--chat",
+        action="store_true",
+        help="Chat with saved conversation history.",
+    )
+    parser.add_argument(
+        "--user",
+        default="me",
+        help="Name used to save and load chat history.",
+    )
     parser.add_argument("question", nargs="?", help="A question for the assistant.")
     args = parser.parse_args()
 
@@ -173,6 +248,8 @@ def main():
             print(f"Assistant: {ask(question)}")
             if index < len(TEST_QUESTIONS) - 1:
                 print()
+    elif args.chat:
+        chat(args.user)
     elif args.question:
         print(f"You: {args.question}")
         print(f"Assistant: {ask(args.question)}")
